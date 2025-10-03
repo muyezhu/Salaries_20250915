@@ -73,6 +73,8 @@ if "member_email" not in st.session_state:
     st.session_state.member_email = ""
 if "member_phone" not in st.session_state:
     st.session_state.member_phone = ""
+if "member_join_date" not in st.session_state:
+    st.session_state.member_join_date = default_today
 if "member_is_active" not in st.session_state:
     st.session_state.member_is_active = True
 if "member_form_key" not in st.session_state:
@@ -280,10 +282,13 @@ def render_memberships_tab():
                                 record_id = api.create_group_class_membership(
                                     member_id=new_gc_member_id,
                                     plan_id=new_gc_plan_id,
-                                    start_date_str=new_gc_start_date.strftime(
+                                    start_date=new_gc_start_date.strftime(
                                         "%Y-%m-%d"
                                     ),
                                     amount_paid=new_gc_amount_paid,
+                                    purchase_date=new_gc_start_date.strftime(
+                                        "%Y-%m-%d"
+                                    ),
                                 )
                                 if record_id:
                                     st.success(
@@ -834,6 +839,7 @@ def render_members_tab():
         st.session_state.member_name = ""
         st.session_state.member_email = ""
         st.session_state.member_phone = ""
+        st.session_state.member_join_date = default_today
         st.session_state.member_is_active = True
         st.session_state.member_form_key = f"member_form_{datetime.now().timestamp()}"
         st.session_state.confirm_delete_member_id = None
@@ -849,6 +855,23 @@ def render_members_tab():
         except Exception as e:
             st.error(f"Error fetching members: {e}")
             all_members = []
+
+        if all_members:
+            # Display all members in a table
+            df_members = pd.DataFrame([member.__dict__ for member in all_members])
+            st.dataframe(
+                df_members,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "id": "ID",
+                    "name": "Name",
+                    "phone": "Phone",
+                    "email": "Email",
+                    "join_date": st.column_config.DateColumn("Join Date", format="YYYY-MM-DD"),
+                    "is_active": "Active",
+                },
+            )
 
         member_options = {
             member.id: f"{member.name} ({member.phone or 'N/A'})"
@@ -888,6 +911,13 @@ def render_members_tab():
                     st.session_state.member_name = selected_member_data.name or ""
                     st.session_state.member_email = selected_member_data.email or ""
                     st.session_state.member_phone = selected_member_data.phone or ""
+                    join_date_val = selected_member_data.join_date
+                    if isinstance(join_date_val, str) and join_date_val:
+                        st.session_state.member_join_date = datetime.strptime(
+                            join_date_val, "%Y-%m-%d"
+                        ).date()
+                    else:
+                        st.session_state.member_join_date = default_today
                     st.session_state.member_is_active = bool(
                         selected_member_data.is_active
                     )
@@ -912,6 +942,11 @@ def render_members_tab():
             )
             phone_form_val = st.text_input(
                 "Phone", value=st.session_state.member_phone, key="member_form_phone"
+            )
+            join_date_form_val = st.date_input(
+                "Join Date",
+                value=st.session_state.member_join_date,
+                key="member_form_join_date",
             )
             is_active_form_val = st.checkbox(
                 "Is Active",
@@ -943,12 +978,14 @@ def render_members_tab():
                             name=name_form_val,
                             phone=phone_form_val,
                             email=email_form_val,
+                            join_date=join_date_form_val.strftime("%Y-%m-%d"),
                         )
                         if member_id:
                             st.success(
                                 f"Member '{name_form_val}' added successfully with ID: {member_id}"
                             )
                             clear_member_form(clear_selection=True)
+                            st.rerun()
                         else:
                             st.error("Failed to add member. Please check details.")
                     except ValueError as e:
@@ -965,6 +1002,7 @@ def render_members_tab():
                             name=name_form_val,
                             phone=phone_form_val,
                             email=email_form_val,
+                            join_date=join_date_form_val.strftime("%Y-%m-%d"),
                             is_active=is_active_form_val,
                         )
                         if success_member_update:
@@ -972,6 +1010,7 @@ def render_members_tab():
                                 f"Member '{name_form_val}' updated successfully."
                             )
                             clear_member_form(clear_selection=True)
+                            st.rerun()
                         else:
                             st.error(
                                 "Failed to update member. The phone number might already be in use by another member."
