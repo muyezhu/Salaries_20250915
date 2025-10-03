@@ -24,12 +24,16 @@ class AppAPI:
 
     # Member operations
     def add_member(
-        self, name: str, email: str, phone: str, join_date: str
-    ) -> Optional[models.Member]:
+        self, name: str, phone: str, email: Optional[str] = None, join_date: Optional[str] = None
+    ) -> Optional[int]:
         """
         Adds a new member.
+        Returns the member ID if successful, None otherwise.
         """
-        # join_date is expected as "YYYY-MM-DD" string by models.Member and db_manager
+        # join_date defaults to today if not provided
+        if join_date is None:
+            join_date = date.today().strftime("%Y-%m-%d")
+            
         new_member = models.Member(
             id=None,
             name=name,
@@ -38,7 +42,8 @@ class AppAPI:
             join_date=join_date,  # Ensure this is "YYYY-MM-DD"
             is_active=True,
         )
-        return self.db_manager.add_member(new_member)
+        result = self.db_manager.add_member(new_member)
+        return result.id if result else None
 
     def update_member(
         self,
@@ -77,9 +82,10 @@ class AppAPI:
         duration_days: int,
         default_amount: float,
         is_active: bool = True,
-    ) -> Optional[models.GroupPlan]:
+    ) -> Optional[int]:
         """
         Adds a new group plan.
+        Returns the plan ID if successful, None otherwise.
         """
         new_plan = models.GroupPlan(
             id=None,
@@ -89,7 +95,8 @@ class AppAPI:
             display_name=None,  # db_manager will generate this if None
             is_active=is_active,
         )
-        return self.db_manager.add_group_plan(new_plan)
+        result = self.db_manager.add_group_plan(new_plan)
+        return result.id if result else None
 
     def get_all_group_plans_for_view(self) -> List[models.GroupPlanView]:
         # Assumes db_manager.get_all_group_plans_for_view() returns List[models.GroupPlanView]
@@ -148,14 +155,15 @@ class AppAPI:
         self,
         member_id: int,
         plan_id: int,
-        start_date: str,
+        start_date_str: str,
         amount_paid: float,
-        purchase_date: str,
+        purchase_date: Optional[str] = None,
         payment_method: Optional[str] = None,
         notes: Optional[str] = None,
-    ) -> Optional[models.GroupClassMembership]:
+    ) -> Optional[int]:
         """
         Creates a new group class membership.
+        Returns the membership ID if successful, None otherwise.
         """
         plan_details = self.db_manager.get_group_plan_by_id(plan_id)
         if not plan_details:
@@ -163,7 +171,7 @@ class AppAPI:
             return None
 
         try:
-            start_date_obj = datetime.strptime(start_date, "%Y-%m-%d").date()
+            start_date_obj = datetime.strptime(start_date_str, "%Y-%m-%d").date()
             duration = (
                 int(plan_details.duration_days)
                 if plan_details
@@ -179,6 +187,10 @@ class AppAPI:
         except ValueError:  # Catches strptime errors or issues with duration conversion
             return None
 
+        # Default purchase_date to today if not provided
+        if purchase_date is None:
+            purchase_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
         # Determine membership_type
         # db_manager.get_group_class_memberships_by_member_id returns List[models.GroupClassMembership]
         existing_memberships = self.db_manager.get_group_class_memberships_by_member_id(
@@ -190,7 +202,7 @@ class AppAPI:
             id=None,
             member_id=member_id,
             plan_id=plan_id,
-            start_date=start_date,  # Expected "YYYY-MM-DD"
+            start_date=start_date_str,  # Expected "YYYY-MM-DD"
             end_date=end_date_str_calculated,  # Expected "YYYY-MM-DD"
             amount_paid=amount_paid,
             purchase_date=purchase_date,  # Expected "YYYY-MM-DD" or "YYYY-MM-DD HH:MM:SS"
@@ -199,7 +211,8 @@ class AppAPI:
             payment_method=payment_method,  # Stored on model, not in DB table via current db_manager
             notes=notes,  # Stored on model, not in DB table via current db_manager
         )
-        return self.db_manager.add_group_class_membership(new_membership)
+        result = self.db_manager.add_group_class_membership(new_membership)
+        return result.id if result else None
 
     def get_all_group_class_memberships_for_view(
         self, name_filter: Optional[str] = None, status_filter: Optional[str] = None
@@ -272,6 +285,37 @@ class AppAPI:
         )
         return self.db_manager.update_group_class_membership(membership_to_update)
 
+    def update_group_class_membership_record(
+        self,
+        membership_id: int,
+        member_id: int,
+        plan_id: int,
+        start_date: str,
+        amount_paid: float,
+    ) -> bool:
+        """
+        Updates an existing group class membership record.
+        This is a simplified version that matches what the UI is calling.
+        """
+        # Get the current membership to preserve fields not being updated
+        current_memberships = self.db_manager.get_group_class_memberships_by_member_id(member_id)
+        current_membership = next((m for m in current_memberships if m.id == membership_id), None)
+        
+        if not current_membership:
+            return False
+            
+        # Use the full update method with current values for fields not being updated
+        return self.update_group_class_membership(
+            membership_id=membership_id,
+            member_id=member_id,
+            plan_id=plan_id,
+            start_date=start_date,
+            amount_paid=amount_paid,
+            purchase_date=current_membership.purchase_date,
+            membership_type=current_membership.membership_type,
+            is_active=current_membership.is_active,
+        )
+
     def delete_group_class_membership_record(self, membership_id: int) -> bool:
         # Renamed in db_manager to delete_group_class_membership
         return self.db_manager.delete_group_class_membership(membership_id)
@@ -282,20 +326,22 @@ class AppAPI:
         member_id: int,
         purchase_date: str,
         amount_paid: float,
-        sessions_total: int,
-    ) -> Optional[models.PTMembership]:
+        sessions_purchased: int,
+    ) -> Optional[int]:
         """
         Creates a new PT membership.
+        Returns the membership ID if successful, None otherwise.
         """
         new_pt_membership = models.PTMembership(
             id=None,
             member_id=member_id,
             purchase_date=purchase_date,  # Expected "YYYY-MM-DD"
             amount_paid=amount_paid,
-            sessions_total=sessions_total,
-            sessions_remaining=sessions_total,  # Initialize sessions_remaining to sessions_total
+            sessions_total=sessions_purchased,
+            sessions_remaining=sessions_purchased,  # Initialize sessions_remaining to sessions_total
         )
-        return self.db_manager.add_pt_membership(new_pt_membership)
+        result = self.db_manager.add_pt_membership(new_pt_membership)
+        return result.id if result else None
 
     def get_all_pt_memberships_for_view(self) -> List[models.PTMembershipView]:
         # Assumes db_manager.get_all_pt_memberships_for_view returns List[models.PTMembershipView]
@@ -307,27 +353,36 @@ class AppAPI:
     def update_pt_membership(
         self,
         membership_id: int,
-        member_id: int,
         purchase_date: str,
         amount_paid: float,
-        sessions_total: int,
-        sessions_remaining: int,
+        sessions_purchased: int,
     ) -> bool:
         """
         Updates an existing Personal Training (PT) membership record.
-        db_manager.update_pt_membership takes a full PTMembership object.
-        All fields for PTMembership model must be provided here.
-        The 'member_id' is part of the model and required, though it's not typically changed in an update.
+        This is a simplified version that matches what the UI is calling.
         """
-        # PTMembership model requires: id, member_id, purchase_date, amount_paid, sessions_total, sessions_remaining.
-        # All are non-optional in the model.
+        # Get the current membership to preserve member_id and calculate sessions_remaining
+        all_pt_memberships = self.db_manager.get_all_pt_memberships()
+        current_membership = next((m for m in all_pt_memberships if m.id == membership_id), None)
+        
+        if not current_membership:
+            return False
+            
+        # Calculate sessions_remaining: new total - (old total - old remaining)
+        sessions_used = current_membership.sessions_total - current_membership.sessions_remaining
+        new_sessions_remaining = sessions_purchased - sessions_used
+        
+        # Ensure sessions_remaining is not negative
+        if new_sessions_remaining < 0:
+            new_sessions_remaining = 0
+        
         pt_membership_to_update = models.PTMembership(
             id=membership_id,
-            member_id=member_id,  # Must be provided by caller
+            member_id=current_membership.member_id,  # Preserve the member_id
             purchase_date=purchase_date,
             amount_paid=amount_paid,
-            sessions_total=sessions_total,
-            sessions_remaining=sessions_remaining,
+            sessions_total=sessions_purchased,
+            sessions_remaining=new_sessions_remaining,
         )
         return self.db_manager.update_pt_membership(pt_membership_to_update)
 

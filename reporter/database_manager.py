@@ -1109,3 +1109,107 @@ class DatabaseManager:
                 exc_info=True,
             )
             return []
+    
+    # View methods that return denormalized data for UI display
+    def get_all_members_for_view(self) -> List[MemberView]:
+        """Retrieves all members as MemberView objects for UI display."""
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                "SELECT id, name, phone, email, join_date, is_active FROM members ORDER BY name ASC"
+            )
+            rows = cursor.fetchall()
+            return [MemberView(**row) for row in rows]
+        except sqlite3.Error as e:
+            logging.error(f"Database error in get_all_members_for_view: {e}", exc_info=True)
+            return []
+
+    def get_all_group_plans_for_view(self) -> List[GroupPlanView]:
+        """Retrieves all group plans as GroupPlanView objects for UI display."""
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                "SELECT id, name, duration_days, default_amount, display_name, is_active FROM group_plans ORDER BY name ASC"
+            )
+            rows = cursor.fetchall()
+            return [GroupPlanView(**row) for row in rows]
+        except sqlite3.Error as e:
+            logging.error(f"Database error in get_all_group_plans_for_view: {e}", exc_info=True)
+            return []
+
+    def get_all_group_class_memberships_for_view(
+        self,
+        name_filter: Optional[str] = None,
+        status_filter: Optional[str] = None,
+    ) -> List[GroupClassMembershipView]:
+        """Retrieves all group class memberships with joined member and plan names for UI display."""
+        try:
+            cursor = self.conn.cursor()
+            sql_select = """
+            SELECT
+                gcm.id,
+                gcm.member_id,
+                m.name as member_name,
+                gcm.plan_id,
+                gp.name as plan_name,
+                gcm.start_date,
+                gcm.end_date,
+                gcm.purchase_date,
+                gcm.membership_type,
+                gcm.is_active,
+                gcm.amount_paid
+            FROM group_class_memberships gcm
+            JOIN members m ON gcm.member_id = m.id
+            JOIN group_plans gp ON gcm.plan_id = gp.id
+            """
+            conditions = []
+            params = []
+
+            if name_filter:
+                conditions.append("m.name LIKE ?")
+                params.append(f"%{name_filter}%")
+            if status_filter:
+                is_active_val = 1 if status_filter.lower() == "active" else 0
+                conditions.append("gcm.is_active = ?")
+                params.append(is_active_val)
+
+            if conditions:
+                sql_select += " WHERE " + " AND ".join(conditions)
+
+            sql_select += " ORDER BY gcm.start_date DESC, m.name ASC"
+
+            cursor.execute(sql_select, params)
+            rows = cursor.fetchall()
+            return [GroupClassMembershipView(**row) for row in rows]
+        except sqlite3.Error as e:
+            logging.error(
+                f"Database error in get_all_group_class_memberships_for_view: {e}",
+                exc_info=True,
+            )
+            return []
+
+    def get_all_pt_memberships_for_view(self) -> List[PTMembershipView]:
+        """Retrieves all PT memberships with joined member names for UI display."""
+        try:
+            cursor = self.conn.cursor()
+            sql_select = """
+            SELECT
+                pt.id as membership_id,
+                pt.member_id,
+                m.name as member_name,
+                pt.purchase_date,
+                pt.sessions_total,
+                pt.sessions_remaining,
+                pt.amount_paid
+            FROM pt_memberships pt
+            JOIN members m ON pt.member_id = m.id
+            ORDER BY pt.purchase_date DESC, m.name ASC
+            """
+            cursor.execute(sql_select)
+            rows = cursor.fetchall()
+            return [PTMembershipView(**row) for row in rows]
+        except sqlite3.Error as e:
+            logging.error(
+                f"Database error in get_all_pt_memberships_for_view: {e}", exc_info=True
+            )
+            return []
