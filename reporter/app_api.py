@@ -335,8 +335,6 @@ class AppAPI:
     def generate_financial_report(
         self, start_date: str, end_date: str
     ) -> Dict[str, Any]:
-        # This function's logic seems mostly okay but relies on db_manager returning specific dict keys.
-        # No changes specified for this in the task, so keeping as is, assuming db_manager.generate_financial_report_data is stable.
         raw_transactions = self.db_manager.generate_financial_report_data(
             start_date, end_date
         )
@@ -346,6 +344,15 @@ class AppAPI:
 
         for trans in raw_transactions:  # trans is a dict
             item_name = "Unknown Item"
+            
+            # Determine the amount to be used for the report
+            amount = trans.get("amount_paid")
+            if trans.get("type") == "group" and amount is None:
+                amount = trans.get("default_amount")
+
+            # Fallback to 0.0 if amount is still None
+            final_amount = amount if amount is not None else 0.0
+
             if trans.get("type") == "group":
                 item_name = trans.get("plan_name", "Group Plan")
             elif trans.get("type") == "pt":
@@ -355,13 +362,13 @@ class AppAPI:
             processed_details.append(
                 {
                     "purchase_date": trans.get("purchase_date"),
-                    "amount_paid": trans.get("amount_paid"),
+                    "amount_paid": final_amount,
                     "type": trans.get("type"),
                     "member_name": trans.get("member_name"),
                     "item_name": item_name,
                 }
             )
-            total_revenue += trans.get("amount_paid", 0.0)
+            total_revenue += final_amount
 
         return {
             "summary": {"total_revenue": total_revenue},

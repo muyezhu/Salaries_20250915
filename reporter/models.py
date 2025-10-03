@@ -62,16 +62,15 @@ class GroupClassMembership:
 class GroupClassMembershipView:
     id: int
     member_id: int
-    member_name: str  # Denormalized for easy display
+    member_name: str
     plan_id: int
-    plan_name: str  # Denormalized for easy display
-    start_date: str  # Assuming YYYY-MM-DD
-    end_date: str  # Assuming YYYY-MM-DD
+    plan_name: str
+    start_date: str
+    end_date: str
     purchase_date: str
     membership_type: str
     is_active: bool
-    # Fields with defaults come after non-default fields
-    amount_paid: Optional[float] = None
+    amount_paid: float
 
 
 @dataclass
@@ -86,7 +85,7 @@ class PTMembership:
 
 @dataclass
 class PTMembershipView:
-    membership_id: int  # This likely maps to PTMembership.id
+    id: int
     member_id: int
     member_name: str
     purchase_date: str
