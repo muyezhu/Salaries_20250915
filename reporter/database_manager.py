@@ -168,6 +168,38 @@ class DatabaseManager:
             logging.error(f"Database error in get_all_members: {e}", exc_info=True)
             return []
 
+    def get_all_members_for_view(self) -> List[MemberView]:
+        """Retrieves simplified member records for UI lists."""
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                """
+                SELECT id, name, phone, email, join_date, is_active
+                FROM members
+                ORDER BY name ASC
+                """
+            )
+            rows = cursor.fetchall()
+            members: List[MemberView] = []
+            for row in rows:
+                members.append(
+                    MemberView(
+                        id=row["id"],
+                        name=row["name"],
+                        phone=row["phone"],
+                        email=row["email"],
+                        join_date=row["join_date"],
+                        is_active=bool(row["is_active"]),
+                    )
+                )
+            return members
+        except sqlite3.Error as e:
+            logging.error(
+                f"Database error in get_all_members_for_view: {e}",
+                exc_info=True,
+            )
+            return []
+
     def delete_member(self, member_id: int) -> bool:
         """Deletes a member from the database by their ID.
         Returns True if deletion was successful, False otherwise.
@@ -401,6 +433,41 @@ class DatabaseManager:
             logging.error(f"Database error in get_all_group_plans: {e}", exc_info=True)
             return []
 
+    def get_all_group_plans_for_view(self) -> List[GroupPlanView]:
+        """Retrieves group plan details with display names for UI dropdowns."""
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                """
+                SELECT id, name, duration_days, default_amount, display_name, is_active
+                FROM group_plans
+                ORDER BY name ASC
+                """
+            )
+            rows = cursor.fetchall()
+            plans: List[GroupPlanView] = []
+            for row in rows:
+                display_name = row["display_name"]
+                if not display_name:
+                    display_name = f"{row['name']} - {row['duration_days']} days"
+                plans.append(
+                    GroupPlanView(
+                        id=row["id"],
+                        name=row["name"],
+                        display_name=display_name,
+                        is_active=bool(row["is_active"]),
+                        default_amount=row["default_amount"],
+                        duration_days=row["duration_days"],
+                    )
+                )
+            return plans
+        except sqlite3.Error as e:
+            logging.error(
+                f"Database error in get_all_group_plans_for_view: {e}",
+                exc_info=True,
+            )
+            return []
+
     def delete_group_plan(self, plan_id: int) -> bool:
         """Deletes a group_plan from the database by its ID.
         Returns True if deletion was successful, False otherwise.
@@ -506,6 +573,66 @@ class DatabaseManager:
             logging.error(f"ValueError in find_or_create_group_plan for '{name}': {ve}", exc_info=True)
             return None
 
+
+    def create_group_class_membership(
+        self,
+        member_id: int,
+        plan_id: int,
+        start_date_str: str,
+        amount_paid: float,
+        purchase_date: Optional[str] = None,
+        membership_type: Optional[str] = None,
+        is_active: bool = True,
+    ) -> Optional[int]:
+        """Convenience wrapper that prepares a GroupClassMembership and persists it."""
+        plan_details = self.get_group_plan_by_id(plan_id)
+        if not plan_details:
+            raise ValueError(f"Group Plan with ID {plan_id} not found.")
+
+        try:
+            start_date_obj = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+        except ValueError as exc:
+            logging.error("Invalid start_date format provided: %s", start_date_str)
+            raise ValueError(
+                f"Invalid start_date format: {start_date_str}. Expected YYYY-MM-DD."
+            ) from exc
+
+        duration_days = (
+            int(plan_details.duration_days)
+            if getattr(plan_details, "duration_days", None) is not None
+            else 0
+        )
+        end_date_obj = start_date_obj + timedelta(
+            days=duration_days - 1 if duration_days > 0 else 0
+        )
+        end_date_str = end_date_obj.strftime("%Y-%m-%d")
+
+        if membership_type is None:
+            existing_memberships = self.get_group_class_memberships_by_member_id(
+                member_id
+            )
+            membership_type = "Renewal" if existing_memberships else "New"
+
+        purchase_date_to_use = (
+            purchase_date
+            if purchase_date
+            else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+
+        membership = GroupClassMembership(
+            id=None,
+            member_id=member_id,
+            plan_id=plan_id,
+            start_date=start_date_str,
+            end_date=end_date_str,
+            amount_paid=amount_paid,
+            purchase_date=purchase_date_to_use,
+            membership_type=membership_type,
+            is_active=is_active,
+        )
+
+        created_membership = self.add_group_class_membership(membership)
+        return created_membership.id if created_membership else None
 
     def add_group_class_membership(
         self, membership: GroupClassMembership
@@ -644,6 +771,78 @@ class DatabaseManager:
         except sqlite3.Error as e:
             logging.error(
                 f"Database error while fetching group_class_memberships: {e}",
+                exc_info=True,
+            )
+            return []
+
+    def get_all_group_class_memberships_for_view(
+        self,
+        name_filter: Optional[str] = None,
+        status_filter: Optional[str] = None,
+    ) -> List[GroupClassMembershipView]:
+        """Retrieves group class memberships with related member and plan names."""
+        try:
+            cursor = self.conn.cursor()
+            sql_select = """
+                SELECT
+                    gcm.id,
+                    gcm.member_id,
+                    m.name AS member_name,
+                    gcm.plan_id,
+                    gp.name AS plan_name,
+                    gcm.start_date,
+                    gcm.end_date,
+                    gcm.purchase_date,
+                    gcm.membership_type,
+                    gcm.is_active,
+                    gcm.amount_paid
+                FROM group_class_memberships gcm
+                JOIN members m ON gcm.member_id = m.id
+                JOIN group_plans gp ON gcm.plan_id = gp.id
+            """
+            conditions: List[str] = []
+            params: List = []
+
+            if name_filter:
+                wildcard = f"%{name_filter}%"
+                conditions.append("(m.name LIKE ? OR gp.name LIKE ?)")
+                params.extend([wildcard, wildcard])
+
+            if status_filter:
+                is_active_val = 1 if status_filter.lower() == "active" else 0
+                conditions.append("gcm.is_active = ?")
+                params.append(is_active_val)
+
+            if conditions:
+                sql_select += " WHERE " + " AND ".join(conditions)
+
+            sql_select += " ORDER BY gcm.start_date DESC, m.name ASC"
+
+            cursor.execute(sql_select, params)
+            rows = cursor.fetchall()
+
+            memberships: List[GroupClassMembershipView] = []
+            for row in rows:
+                amount_value = row["amount_paid"] if row["amount_paid"] is not None else 0.0
+                memberships.append(
+                    GroupClassMembershipView(
+                        id=row["id"],
+                        member_id=row["member_id"],
+                        member_name=row["member_name"],
+                        plan_id=row["plan_id"],
+                        plan_name=row["plan_name"],
+                        start_date=row["start_date"],
+                        end_date=row["end_date"],
+                        purchase_date=row["purchase_date"],
+                        membership_type=row["membership_type"],
+                        is_active=bool(row["is_active"]),
+                        amount_paid=amount_value,
+                    )
+                )
+            return memberships
+        except sqlite3.Error as e:
+            logging.error(
+                f"Database error while fetching group class memberships for view: {e}",
                 exc_info=True,
             )
             return []
@@ -796,19 +995,39 @@ class DatabaseManager:
             return False
 
     # Personal Training (PT) Membership CRUD operations
-    def add_pt_membership(self, pt_membership: PTMembership) -> Optional[PTMembership]:
-        """Adds a new PT membership record.
-        Sessions_remaining is set to sessions_total if not explicitly set otherwise (though typically they'd be same on creation).
-        Returns the pt_membership object with id, or None if an error occurs.
-        """
+    def add_pt_membership(
+        self,
+        pt_membership_or_member_id,
+        purchase_date: Optional[str] = None,
+        amount_paid: Optional[float] = None,
+        sessions_total: Optional[int] = None,
+        sessions_remaining: Optional[int] = None,
+    ) -> Optional[int]:
+        """Adds a new PT membership record and returns the new membership ID."""
+        if isinstance(pt_membership_or_member_id, PTMembership):
+            pt_membership = pt_membership_or_member_id
+        else:
+            member_id = pt_membership_or_member_id
+            if None in (member_id, purchase_date, amount_paid, sessions_total):
+                raise ValueError(
+                    "member_id, purchase_date, amount_paid, and sessions_total are required."
+                )
+            sessions_remaining_value = (
+                sessions_remaining
+                if sessions_remaining is not None
+                else sessions_total
+            )
+            pt_membership = PTMembership(
+                id=None,
+                member_id=member_id,
+                purchase_date=purchase_date,
+                amount_paid=amount_paid,
+                sessions_total=sessions_total,
+                sessions_remaining=sessions_remaining_value,
+            )
+
         cursor = self.conn.cursor()
         try:
-            # Ensure sessions_remaining is set, defaulting to sessions_total if it's None or not set.
-            # The dataclass definition makes sessions_remaining non-optional, so it should always be present.
-            # If it could be optional on the input object, we might do:
-            # sessions_remaining_to_insert = pt_membership.sessions_remaining if pt_membership.sessions_remaining is not None else pt_membership.sessions_total
-            sessions_remaining_to_insert = pt_membership.sessions_remaining
-
             sql_insert = """
             INSERT INTO pt_memberships (member_id, purchase_date, amount_paid, sessions_total, sessions_remaining)
             VALUES (?, ?, ?, ?, ?)
@@ -820,22 +1039,23 @@ class DatabaseManager:
                     pt_membership.purchase_date,
                     pt_membership.amount_paid,
                     pt_membership.sessions_total,
-                    sessions_remaining_to_insert,
+                    pt_membership.sessions_remaining,
                 ),
             )
             self.conn.commit()
-            pt_membership.id = cursor.lastrowid
+            new_id = cursor.lastrowid
+            pt_membership.id = new_id
             logging.info(
-                f"PT Membership record created for member ID {pt_membership.member_id} with ID {pt_membership.id}."
+                f"PT Membership record created for member ID {pt_membership.member_id} with ID {new_id}."
             )
-            return pt_membership
+            return new_id
         except sqlite3.IntegrityError as ie:
             self.conn.rollback()
             logging.error(
                 f"DB integrity error creating PT membership for member {pt_membership.member_id}: {ie}",
                 exc_info=True,
             )
-            raise  # Re-raise the IntegrityError
+            raise
         except sqlite3.Error as e:
             self.conn.rollback()
             logging.error(
@@ -868,6 +1088,46 @@ class DatabaseManager:
         except sqlite3.Error as e:
             logging.error(
                 f"Database error in get_all_pt_memberships: {e}", exc_info=True
+            )
+            return []
+
+    def get_all_pt_memberships_for_view(self) -> List[PTMembershipView]:
+        """Retrieves PT memberships with member names for UI tables."""
+        try:
+            cursor = self.conn.cursor()
+            sql_select = """
+                SELECT
+                    pt.id AS membership_id,
+                    pt.member_id,
+                    m.name AS member_name,
+                    pt.purchase_date,
+                    pt.sessions_total,
+                    pt.sessions_remaining,
+                    pt.amount_paid
+                FROM pt_memberships pt
+                JOIN members m ON pt.member_id = m.id
+                ORDER BY date(pt.purchase_date) DESC, pt.id DESC
+            """
+            cursor.execute(sql_select)
+            rows = cursor.fetchall()
+            memberships: List[PTMembershipView] = []
+            for row in rows:
+                memberships.append(
+                    PTMembershipView(
+                        membership_id=row["membership_id"],
+                        member_id=row["member_id"],
+                        member_name=row["member_name"],
+                        purchase_date=row["purchase_date"],
+                        sessions_total=row["sessions_total"],
+                        sessions_remaining=row["sessions_remaining"],
+                        amount_paid=row["amount_paid"],
+                    )
+                )
+            return memberships
+        except sqlite3.Error as e:
+            logging.error(
+                f"Database error while fetching PT memberships for view: {e}",
+                exc_info=True,
             )
             return []
 
@@ -1007,7 +1267,7 @@ class DatabaseManager:
             sql_group_details = """
             SELECT
                 gcm.purchase_date,
-                gcm.amount_paid,
+                COALESCE(gcm.amount_paid, gp.default_amount) AS amount_paid,
                 'group' as type,
                 m.name as member_name,
                 gp.name as plan_name,
@@ -1021,7 +1281,16 @@ class DatabaseManager:
             cursor.execute(sql_group_details, (start_date, end_date))
             column_names_group = [description[0] for description in cursor.description]
             for row in cursor.fetchall():
-                transactions.append(dict(zip(column_names_group, row)))
+                row_dict = {column_names_group[idx]: row[idx] for idx in range(len(column_names_group))}
+                try:
+                    row_dict["amount_paid"] = float(row_dict.get("amount_paid", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    logging.warning(
+                        "Unable to parse group class amount '%s'. Defaulting to 0.",
+                        row_dict.get("amount_paid"),
+                    )
+                    row_dict["amount_paid"] = 0.0
+                transactions.append(row_dict)
 
             # Query for PT memberships
             sql_pt_details = """
@@ -1039,25 +1308,72 @@ class DatabaseManager:
             cursor.execute(sql_pt_details, (start_date, end_date))
             column_names_pt = [description[0] for description in cursor.description]
             for row in cursor.fetchall():
-                transactions.append(dict(zip(column_names_pt, row)))
+                row_dict = {column_names_pt[idx]: row[idx] for idx in range(len(column_names_pt))}
+                try:
+                    row_dict["amount_paid"] = float(row_dict.get("amount_paid", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    logging.warning(
+                        "Unable to parse PT amount '%s'. Defaulting to 0.",
+                        row_dict.get("amount_paid"),
+                    )
+                    row_dict["amount_paid"] = 0.0
+                transactions.append(row_dict)
 
-            # Sort all transactions by purchase_date
+            # Sort transactions by purchase_date for deterministic output
             transactions.sort(key=lambda x: x["purchase_date"])
 
-            return transactions
+            details: List[Dict[str, object]] = []
+            total_revenue = 0.0
+
+            for trans in transactions:
+                amount_value = trans.get("amount_paid", 0.0) or 0.0
+                try:
+                    amount_value = float(amount_value)
+                except (TypeError, ValueError):
+                    logging.warning(
+                        "Unexpected amount value '%s' while building financial report. Defaulting to 0.",
+                        amount_value,
+                    )
+                    amount_value = 0.0
+
+                total_revenue += amount_value
+
+                trans_type = trans.get("type")
+                if trans_type == "group":
+                    item_name = trans.get("plan_name", "Group Plan")
+                    detail_type = "Group Class"
+                elif trans_type == "pt":
+                    sessions_total = trans.get("sessions_total", "N/A")
+                    item_name = f"{sessions_total} PT Sessions"
+                    detail_type = "Personal Training"
+                else:
+                    item_name = trans.get("plan_name") or trans.get("item_name") or "Unknown Item"
+                    detail_type = str(trans_type) if trans_type else "Unknown"
+
+                details.append(
+                    {
+                        "purchase_date": trans.get("purchase_date"),
+                        "amount_paid": amount_value,
+                        "type": detail_type,
+                        "member_name": trans.get("member_name"),
+                        "item_name": item_name,
+                    }
+                )
+
+            return {"summary": {"total_revenue": total_revenue}, "details": details}
 
         except sqlite3.Error as e:
             logging.error(
                 f"Database error while generating financial report data for {start_date} to {end_date}: {e}",
                 exc_info=True,
             )
-            return []
+            return {"summary": {"total_revenue": 0.0}, "details": []}
         except Exception as ex:
             logging.error(
                 f"Unexpected error while generating financial report data: {ex}",
                 exc_info=True,
             )
-            return []
+            return {"summary": {"total_revenue": 0.0}, "details": []}
 
     def generate_renewal_report_data(
         self, start_date_str: str, end_date_str: str

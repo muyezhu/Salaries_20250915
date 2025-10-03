@@ -421,8 +421,8 @@ def migrate_pt_data(
                     sessions_total=sessions_purchased,
                     sessions_remaining=sessions_purchased # For new memberships, remaining is total
                 )
-                added_pt_obj = db_mngr.add_pt_membership(new_pt_obj)
-                if added_pt_obj and added_pt_obj.id is not None:
+                added_pt_id = db_mngr.add_pt_membership(new_pt_obj)
+                if added_pt_id:
                     success_count += 1
                 else:
                     failed_rows.append(

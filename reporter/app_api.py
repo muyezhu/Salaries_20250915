@@ -1,3 +1,4 @@
+import logging
 import sqlite3
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -337,31 +338,40 @@ class AppAPI:
     ) -> Dict[str, Any]:
         # This function's logic seems mostly okay but relies on db_manager returning specific dict keys.
         # No changes specified for this in the task, so keeping as is, assuming db_manager.generate_financial_report_data is stable.
-        raw_transactions = self.db_manager.generate_financial_report_data(
+        report_payload = self.db_manager.generate_financial_report_data(
             start_date, end_date
         )
 
-        total_revenue = 0.0
+        if isinstance(report_payload, dict):
+            summary_raw = report_payload.get("summary", {})
+            details_raw = report_payload.get("details", [])
+        else:
+            summary_raw = {}
+            details_raw = report_payload or []
+
+        total_revenue = float(summary_raw.get("total_revenue", 0.0) or 0.0)
         processed_details = []
 
-        for trans in raw_transactions:  # trans is a dict
-            item_name = "Unknown Item"
-            if trans.get("type") == "group":
-                item_name = trans.get("plan_name", "Group Plan")
-            elif trans.get("type") == "pt":
-                sessions = trans.get("sessions_total", "N/A")
-                item_name = f"{sessions} PT Sessions"
+        for trans in details_raw:
+            amount_raw = trans.get("amount_paid", 0.0)
+            try:
+                amount_value = float(amount_raw or 0.0)
+            except (TypeError, ValueError):
+                logging.warning(
+                    "Unable to parse transaction amount '%s'. Defaulting to 0.",
+                    amount_raw,
+                )
+                amount_value = 0.0
 
             processed_details.append(
                 {
                     "purchase_date": trans.get("purchase_date"),
-                    "amount_paid": trans.get("amount_paid"),
+                    "amount_paid": amount_value,
                     "type": trans.get("type"),
                     "member_name": trans.get("member_name"),
-                    "item_name": item_name,
+                    "item_name": trans.get("item_name"),
                 }
             )
-            total_revenue += trans.get("amount_paid", 0.0)
 
         return {
             "summary": {"total_revenue": total_revenue},
