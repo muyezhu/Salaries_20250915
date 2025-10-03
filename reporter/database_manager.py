@@ -97,6 +97,9 @@ class DatabaseManager:
         if member.email is not None:
             fields_to_update.append("email = ?")
             params.append(member.email)
+        if member.join_date is not None:
+            fields_to_update.append("join_date = ?")
+            params.append(member.join_date)
         if member.is_active is not None:
             fields_to_update.append("is_active = ?")
             params.append(1 if member.is_active else 0)

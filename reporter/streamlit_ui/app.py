@@ -73,6 +73,8 @@ if "member_email" not in st.session_state:
     st.session_state.member_email = ""
 if "member_phone" not in st.session_state:
     st.session_state.member_phone = ""
+if "member_join_date" not in st.session_state:
+    st.session_state.member_join_date = default_today
 if "member_is_active" not in st.session_state:
     st.session_state.member_is_active = True
 if "member_form_key" not in st.session_state:
@@ -277,17 +279,16 @@ def render_memberships_tab():
                             st.error("Amount paid must be greater than zero.")
                         else:
                             try:
-                                record_id = api.create_group_class_membership(
+                                new_membership = api.create_group_class_membership(
                                     member_id=new_gc_member_id,
                                     plan_id=new_gc_plan_id,
-                                    start_date_str=new_gc_start_date.strftime(
-                                        "%Y-%m-%d"
-                                    ),
+                                    start_date=new_gc_start_date.strftime("%Y-%m-%d"),
                                     amount_paid=new_gc_amount_paid,
+                                    purchase_date=date.today().strftime("%Y-%m-%d"),
                                 )
-                                if record_id:
+                                if new_membership:
                                     st.success(
-                                        f"Group Class Membership created with ID: {record_id}"
+                                        f"Group Class Membership created with ID: {new_membership.id}"
                                     )
                                     st.session_state.show_add_new_gc_form = False
                                     st.session_state.gc_member_id_form = None
@@ -834,6 +835,7 @@ def render_members_tab():
         st.session_state.member_name = ""
         st.session_state.member_email = ""
         st.session_state.member_phone = ""
+        st.session_state.member_join_date = date.today()
         st.session_state.member_is_active = True
         st.session_state.member_form_key = f"member_form_{datetime.now().timestamp()}"
         st.session_state.confirm_delete_member_id = None
@@ -849,6 +851,24 @@ def render_members_tab():
         except Exception as e:
             st.error(f"Error fetching members: {e}")
             all_members = []
+
+        if all_members:
+            member_table_rows = []
+            for member in all_members:
+                member_table_rows.append(
+                    {
+                        "ID": member.id,
+                        "Name": member.name,
+                        "Phone": member.phone,
+                        "Email": member.email or "",
+                        "Join Date": member.join_date or "",
+                        "Active": "Yes" if getattr(member, "is_active", True) else "No",
+                    }
+                )
+            members_df = pd.DataFrame(member_table_rows)
+            st.dataframe(
+                members_df.set_index("ID"), use_container_width=True
+            )
 
         member_options = {
             member.id: f"{member.name} ({member.phone or 'N/A'})"
@@ -888,6 +908,18 @@ def render_members_tab():
                     st.session_state.member_name = selected_member_data.name or ""
                     st.session_state.member_email = selected_member_data.email or ""
                     st.session_state.member_phone = selected_member_data.phone or ""
+                    join_date_value = selected_member_data.join_date
+                    if isinstance(join_date_value, date):
+                        st.session_state.member_join_date = join_date_value
+                    elif isinstance(join_date_value, str) and join_date_value:
+                        try:
+                            st.session_state.member_join_date = datetime.strptime(
+                                join_date_value, "%Y-%m-%d"
+                            ).date()
+                        except ValueError:
+                            st.session_state.member_join_date = date.today()
+                    else:
+                        st.session_state.member_join_date = date.today()
                     st.session_state.member_is_active = bool(
                         selected_member_data.is_active
                     )
@@ -912,6 +944,11 @@ def render_members_tab():
             )
             phone_form_val = st.text_input(
                 "Phone", value=st.session_state.member_phone, key="member_form_phone"
+            )
+            join_date_form_val = st.date_input(
+                "Join Date",
+                value=st.session_state.member_join_date,
+                key="member_form_join_date",
             )
             is_active_form_val = st.checkbox(
                 "Is Active",
@@ -939,16 +976,32 @@ def render_members_tab():
                     st.error("Name and Phone are required.")
                 else:
                     try:
-                        member_id = api.add_member(
+                        join_date_str = join_date_form_val.isoformat()
+                        new_member = api.add_member(
                             name=name_form_val,
                             phone=phone_form_val,
                             email=email_form_val,
+                            join_date=join_date_str,
                         )
-                        if member_id:
+                        if new_member:
                             st.success(
-                                f"Member '{name_form_val}' added successfully with ID: {member_id}"
+                                f"Member '{name_form_val}' added successfully with ID: {new_member.id}"
                             )
-                            clear_member_form(clear_selection=True)
+                            st.session_state.member_selected_id = new_member.id
+                            st.session_state.member_name = new_member.name or ""
+                            st.session_state.member_email = new_member.email or ""
+                            st.session_state.member_phone = new_member.phone or ""
+                            try:
+                                st.session_state.member_join_date = datetime.strptime(
+                                    new_member.join_date, "%Y-%m-%d"
+                                ).date()
+                            except (TypeError, ValueError):
+                                st.session_state.member_join_date = join_date_form_val
+                            st.session_state.member_is_active = True
+                            st.session_state.member_form_key = (
+                                f"member_form_{datetime.now().timestamp()}"
+                            )
+                            st.rerun()
                         else:
                             st.error("Failed to add member. Please check details.")
                     except ValueError as e:
@@ -965,13 +1018,22 @@ def render_members_tab():
                             name=name_form_val,
                             phone=phone_form_val,
                             email=email_form_val,
+                            join_date=join_date_form_val.isoformat(),
                             is_active=is_active_form_val,
                         )
                         if success_member_update:
                             st.success(
                                 f"Member '{name_form_val}' updated successfully."
                             )
-                            clear_member_form(clear_selection=True)
+                            st.session_state.member_name = name_form_val
+                            st.session_state.member_email = email_form_val
+                            st.session_state.member_phone = phone_form_val
+                            st.session_state.member_join_date = join_date_form_val
+                            st.session_state.member_is_active = is_active_form_val
+                            st.session_state.member_form_key = (
+                                f"member_form_{datetime.now().timestamp()}"
+                            )
+                            st.rerun()
                         else:
                             st.error(
                                 "Failed to update member. The phone number might already be in use by another member."
